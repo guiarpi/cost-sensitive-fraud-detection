@@ -1,218 +1,186 @@
 # Fraud Detection — Findings
 
-> Analysis of 284,807 card transactions (492 confirmed frauds, 0.173%).
-> All figures from executed notebooks; every assumption is stated rather than implied.
+> Analysis of 283,726 card transactions (473 confirmed frauds, 0.167%), after removing
+> 1,081 exact duplicate rows from the original 284,807.
+> Every figure comes from an executed notebook. Every assumption is stated. Test-set
+> figures carry a 95% bootstrap interval, because the test set holds only 95 frauds.
 
 ---
 
 ## Summary for a decision-maker
 
-A naive rule-based fraud system was **14× more expensive than switching it off entirely**.
-Rebuilding it around expected cost rather than intuition cut the review queue from 100%
-of transactions to 1.3%, and a tuned model reduced total cost by a further third.
+A naive rule-based fraud system cost **over 11× more than switching it off entirely** (14× on the full dataset). Rebuilt
+around expected cost, it flags under 1% of traffic. A cost-tuned rule and a cost-tuned
+model then land within noise of each other in euros. The model's clear advantage is the
+review queue: **a quarter of the reviews at four times the precision**.
 
-| Approach | Transactions flagged | Fraud caught | Cost per 57k transactions |
+| Approach (test split: 56,746 transactions, 95 frauds) | Flagged | Fraud caught | Cost, € [95% CI] |
 |---|---|---|---|
-| Do nothing | 0 | 0% | €10,645 |
-| Original three rules | 100% | 100% | **€170,886** |
-| Tuned rule (anomaly only) | 1.3% | 89% | €3,532 |
-| Model at default threshold | 0.14% | 76% | €4,719 |
-| **Model at cost-optimal threshold** | **0.19%** | **89%** | **€2,151** |
+| Do nothing | 0 | 0% | 14,766 [9,097 – 21,578] |
+| Original three rules | 100% | 100% | **170,238** |
+| Original anomaly rule (±5 cutoffs) | 192 | 68% | 7,616 [3,783 – 12,895] |
+| Cost-tuned rule (`V10 < −2.75 OR V4 > 4.75`) | 371 | 75% | 4,454 [1,967 – 7,783] |
+| Model, default threshold 0.50 | 67 | 69% | 6,337 [2,262 – 11,547] |
+| **Model, cost-optimal threshold 0.065** | **95** | **81%** | **4,071 [1,410 – 7,590]** |
 
-The recommended configuration catches 89% of fraud while sending fewer than 2 in 1,000
-transactions for review.
+Thresholds and rule cutoffs were all chosen on the training split. The test split was
+used once, to produce this table.
 
 ---
 
 ## 1. The original rule system cost more than it saved
 
-Three rules were built on plausible intuitions: large transactions are suspicious,
-rapid-fire transactions are suspicious, statistically abnormal transactions are
-suspicious. Measured against a cost model, two of the three destroyed value.
+Each rule measured on its own, across the full dataset:
 
-| Rule | Flagged | Precision | Net value vs doing nothing |
-|---|---|---|---|
-| Anomalous features | 1,087 | 33.0% | **+€33,276** |
-| High value (95th pct) | 14,232 | 0.30% | −€7,905 |
-| Velocity (60s window) | 284,807 | 0.17% | **−€794,293** |
+| Rule | Flagged | Precision | Lift over base rate | Net value vs doing nothing |
+|---|---|---|---|---|
+| Anomalous features (V14/V4/V12) | 1,037 | 32.8% | 197× | **+€31,889** |
+| High value (> 95th pct) | 14,187 | 0.30% | 1.8× | −€8,282 |
+| Velocity (60s window) | 283,726 | 0.17% | **1.00×** | **−€792,587** |
 
-The velocity rule flagged **every transaction in the dataset**. Its precision equalled
-the base fraud rate exactly — it carried no information whatsoever.
+The velocity rule flagged **every transaction**, at exactly the base fraud rate, so it
+carried no information. The cause is structural. A velocity check asks whether a
+*specific customer* is transacting unusually often, but this dataset has no customer
+identifier. The rule therefore collapses into "did anyone transact within 60 seconds?",
+and at ~1.6 transactions per second the answer is always yes. Every window from 1 to 300
+seconds gives a lift of 0.92–1.00. **Retired**, and the condition for reinstating it is
+documented in the stored procedure.
 
-**Why it fails is structural, not a matter of tuning.** A velocity check asks whether a
-*specific customer* is transacting unusually often. This dataset is anonymised and has no
-customer identifier, so there is no entity to group by, and the rule collapses into
-"were there any two transactions anywhere within 60 seconds?" At ~1.6 transactions per
-second the answer is always yes. Windows from 1 second to 300 seconds were tested; none
-recovered it.
-
-**Retired, with the reinstatement condition documented in the stored procedure.**
-
----
-
-## 2. The typical fraud is tiny, which inverts a common assumption
+## 2. The typical fraud is tiny
 
 | | Value |
 |---|---|
-| Mean fraud | €108.62 |
-| **Median fraud** | **€10.34** |
-| Largest fraud | €1,809.68 |
-| Share of fraud value in the 10 largest cases | 59.6% |
+| Median fraud | **€9.82** (legitimate: €22.00) |
+| Mean fraud | €123.87 |
+| Largest fraud | €2,125.87 |
+| Share of test-set fraud value in its 10 largest cases | 62.8% |
 
-The mean sits ten times above the median: a handful of large frauds, but the *typical*
-fraud is very small. The highest-confidence alerts are dominated by transactions of
-€0.01 to €1.63 — a pattern consistent with **card testing**, where stolen card numbers
-are validated with micro-transactions before anything large is attempted.
+High-confidence alerts are dominated by €1-scale transactions, which is consistent with
+**card testing**. That explains why the high-value rule fails, and it is why the cost model
+weights each missed fraud by its *own* amount rather than by an average.
 
-This explains the high-value rule's failure directly. It encoded "large transaction =
-suspicious." In this data something closer to the opposite holds.
+## 3. Rules must be chosen on marginal value, not standalone value
 
-**Practical consequence:** cost models must weight each missed fraud by its *actual*
-value. Using the average would treat a €0.01 test transaction and a €1,809 loss as
-equivalent.
-
----
-
-## 3. Rule selection must be judged on marginal contribution
-
-After re-tuning, the high-value rule became profitable on its own — €52,997 against
-€60,128 for doing nothing, a €7,131 saving. It was still excluded.
-
-| Configuration | Cost |
-|---|---|
-| Anomaly rule alone | **€23,494** |
-| Anomaly + high-value | €34,345 |
-
-Adding a profitable rule made the ensemble **€10,851 worse**. The anomaly rule had
-already caught the frauds high-value would find, so its marginal contribution was 5,467
-additional reviews for 5 additional frauds.
-
-**Standalone value and marginal value are different questions.** Only the second should
-drive selection. Rules are now chosen by greedy forward selection on total cost.
-
----
+Seven candidate conditions were each tuned on the training split: the three original
+anomaly features, the next three from the EDA ranking (V11, V10, V3), and high value.
+**All seven were profitable on their own; greedy forward selection kept two.** For
+example, V14 is the single strongest feature, yet adding it after V10 and V4 *raised*
+training cost by €1,274. Once other conditions already catch its frauds, what it adds is
+mostly extra reviews.
 
 ## 4. Optimising for cost, not F1
 
-F1 weights precision and recall equally. In fraud they are not equal: a missed fraud
-costs the transaction value, a false alarm costs a few minutes of review — a **36:1
-asymmetry** on this data.
+At a €3 review cost and a mean fraud of €116, a missed fraud costs about **39× a false
+alarm**. F1 treats the two as equal.
 
-| Threshold | Basis | Fraud caught | Cost |
-|---|---|---|---|
-| 0.50 | Framework default | 74 / 98 | €4,719 |
-| 0.255 | Maximises F1 | 82 / 98 | €2,287 |
-| **0.125** | **Minimises cost** | **87 / 98** | **€2,151** |
+| Threshold (chosen on out-of-fold training scores) | Caught / 95 | Test cost, € [95% CI] |
+|---|---|---|
+| 0.50 — default | 66 | 6,337 [2,262 – 11,547] |
+| 0.285 — maximises F1 | 70 | 6,086 [2,117 – 11,241] |
+| **0.065 — minimises cost** | **77** | **4,071 [1,410 – 7,590]** |
+| 0.185 — hindsight optimum on test (not achievable) | 75 | 4,035 |
 
-Cost-optimisation saves **€2,568 per 57,000 transactions** against the default —
-roughly **€12,800** across the full dataset.
+The threshold chosen on training data lands **within 1% of the hindsight optimum**. The
+saving against the default is €2,267, with an interval of [−38, 6,160]. That is
+suggestive but not conclusive: a few large frauds dominate the loss on a 95-fraud test set.
 
-*Assumption:* analyst review costs €3.00 (~2 minutes of loaded labour). This is the only
-invented figure in the analysis. Sensitivity testing across €1–€20 shows the optimal
-threshold moves, but the cost penalty for holding a fixed threshold stays small — the
-cost curve is flat near its minimum.
-
----
+*Assumption:* review cost is €3, the only invented figure. The test below re-chooses the
+threshold for each review cost from €1 to €20. Holding the €3 threshold instead costs at
+most **5.8%** more (at €20). The cost curve is flat near its minimum.
 
 ## 5. Review capacity is the more useful frame
 
-Fraud teams have headcount, not thresholds. Ranking every transaction by fraud
-probability and taking the top *k*:
+Rank by score and review the top *k* (test split):
 
-| Reviews per period | Fraud caught | Precision | Fraud value recovered |
+| Reviews | Fraud caught | Precision | Fraud value recovered |
 |---|---|---|---|
-| 25 | 24.5% | 96% | 18% |
-| 50 | 50.0% | 98% | 34% |
-| **100** | **84.7%** | **83%** | **81%** |
-| 300 | 90.8% | 30% | 89% |
-| 1,000 | 90.8% | 9% | 89% |
+| 25 | 26% | 100% | 7% |
+| 50 | 52% | 98% | 21% |
+| 75 | 74% | 93% | 60% |
+| **100** | **82%** | **78%** | **74%** |
+| 1,000 | 85% | 8% | 74% |
 
-**80% of all fraud is reachable by reviewing 84 transactions — 0.15% of traffic.**
+**80% of fraud is reached by reviewing 83 transactions, 0.15% of traffic.** Beyond about
+100 reviews, returns collapse. 13 of the 95 test frauds score exactly 0, tied with 55,536
+legitimate transactions. Reaching them by score would mean reviewing essentially
+everything.
 
-Two things follow. Returns diminish sharply past ~100 reviews: going from 100 to 1,000
-adds six percentage points of detection at a tenth of the precision. And there is a hard
-ceiling — **9 of 98 frauds are never caught at any review budget**. They are invisible to
-this model, and no amount of capacity fixes that.
+## 6. Generalising across time — and correcting an earlier claim
 
----
+Evaluated in strict time order (train on the first 70% of the 48 hours, test on the
+last 30%), the model's ranking quality holds. PR-AUC is 0.820 temporal vs 0.813
+shuffled. The differences in precision and recall at 0.5 sit inside the bootstrap
+intervals.
 
-## 6. The model generalises across time; the threshold does not
+**Correction.** An earlier version of this analysis reported that the cost-optimal
+threshold "drifted from 0.375 to 0.055", leaving a deployed system 78% above achievable
+cost. That was a method error. The threshold had been tuned on the Random Forest's
+*in-sample* training scores, which separate the classes perfectly (every fraud ≥ 0.51,
+every legitimate ≤ 0.40), so any threshold in between looked optimal. Done properly, by
+tuning on a held-out validation period from the past:
 
-Metrics from a random train/test split are optimistic, because shuffling lets the model
-train on later transactions and test on earlier ones. Re-evaluating in strict time order:
-
-| Metric | Random split | Temporal split |
+| Deployment simulation (future 30%, 107 frauds) | Threshold | Cost, € [95% CI] |
 |---|---|---|
-| Precision | 0.972 | **0.987** |
-| Recall | 0.696 | 0.676 |
-| F1 | 0.811 | 0.802 |
+| Default 0.50 | 0.500 | 4,916 [2,055 – 8,705] |
+| Tuned on in-sample scores (the error) | 0.520 | 4,913 |
+| **Tuned on a validation period** | **0.035** | **2,766 [830 – 5,576]** |
+| Hindsight optimum | 0.035 | 2,766 |
 
-**Model performance barely moved** — leakage was not material here.
+Across four walk-forward folds, the past-tuned threshold lands **13–43% above hindsight
+(mean 26%)**. It beats the default in 3 of 4 folds. Threshold drift is real but noisy, not
+catastrophic: each validation window holds only a few dozen frauds.
 
-The threshold is a different story. Tuned on the earlier period it selected **0.375**;
-the optimal value for the later period was **0.055**.
+## 7. Feature evidence is consistent across methods
 
-| Strategy | Cost on the future period |
-|---|---|
-| No tuning (0.50) | €4,919 |
-| Tuned on past, deployed | €4,585 |
-| Hindsight-optimal | €2,573 |
+| Feature | EDA rank (univariate AUC) | SHAP rank (model) | In a rule |
+|---|---|---|---|
+| V14 | 1 | 1 | original |
+| V12 | 2 | 2 | original |
+| V4 | 3 | 3 | original + tuned |
+| V10 | 5 | 4 | tuned |
 
-Threshold tuning captured €334 of an available €2,347 — leaving the deployed system
-**78% above what perfect foresight would have achieved**. The fraud rate fell from 0.193%
-to 0.126% between periods, moving the cost minimum out from under a fixed threshold.
+Rank correlation between the EDA and SHAP orderings is 0.81, and the two top-6 lists match
+exactly. This is **consistency, not independent confirmation**: both methods are computed
+from the same transactions and labels.
 
-**Recommendation: recalibrate the threshold on a schedule.** A stale threshold costs more
-here than a stale model.
+## 8. A better learner and calibrated scores change little
 
----
+- **LightGBM vs Random Forest** (each at its own out-of-fold cost-optimal threshold):
+  PR-AUC 0.819 vs 0.812. LightGBM costs €4,148 vs €4,071, a paired difference of €77
+  [41 – 115]. It is real but negligible, so the learner is not the bottleneck.
+- **Calibration.** The forest's scores are miscalibrated in both directions: in the 0.01–0.05
+  band they average ~1.3% while ~0.4% are fraud, and in the 0.2–0.5 band they average ~31%
+  while over half are fraud. Isotonic calibration fixes this without changing the ranking
+  (PR-AUC 0.812 → 0.808). Use raw scores for decisions and calibrated scores for anything an
+  analyst reads as a probability.
 
-## 7. The model's reasoning agrees with the hand-built rule
+## 9. Data quality: duplicates
 
-The anomaly rule uses V14, V4 and V12, chosen by visual inspection during exploratory
-analysis. SHAP attribution — derived from the model, which was never told about that
-choice — ranks them:
-
-| Feature | SHAP rank (of 30) |
-|---|---|
-| V14 | **1** |
-| V12 | **2** |
-| V4 | **3** |
-
-Two independent methods converged on the same three features. That is meaningfully
-stronger evidence than either alone.
-
-The next-ranked features the rule does *not* use — V11, V3, V10, V17, V16 — are the
-natural candidates for extending it.
+The raw file contains **1,081 exact duplicate rows (19 fraud)**. In a shuffled 80/20 split,
+344 test rows have an identical copy in training, including 8 of the test frauds. All
+figures above are computed after de-duplication.
 
 ---
 
 ## Limitations
 
-Stated plainly, because they bound how far these conclusions travel:
-
-- **Review cost is assumed**, not measured. Sensitivity-tested, but still an input.
-- **Second-order costs are ignored** — customer churn from a false decline, chargeback
-  fees, regulatory exposure, reputational damage. All would raise the cost of a false
-  positive and push the optimal threshold up.
-- **Recovery is assumed perfect.** A flagged fraud is treated as fully prevented; in
-  practice recovery is partial.
+- **Review cost is assumed**, not measured. It is sensitivity-tested, but it is still an input.
+- **Small fraud counts.** The test split has 95 frauds; intervals are wide and a few large
+  frauds dominate euro figures.
+- **Second-order costs are ignored**: churn from false declines, chargeback fees,
+  regulatory exposure. All of them raise the cost of a false positive.
+- **Recovery is assumed perfect.** A flagged fraud is treated as fully prevented.
 - **No customer identifier**, so behavioural and velocity features are impossible.
-- **Features are PCA-anonymised.** SHAP identifies which latent signal fired and how
-  strongly, never what it represents.
-- **48 hours of data.** Enough to show threshold drift, not enough for a real drift study.
-- **Rule cutoffs are tuned on the full dataset** and so are mildly optimistic; tuning on
-  the training fold only would be stricter.
-- **A single train/test cut** is one sample. Walk-forward validation would give a
-  confidence interval instead of a point estimate.
-
----
+- **Features are PCA-anonymised.** SHAP can say which latent signal fired, never what it means.
+- **48 hours of data.** That is enough to show threshold noise, not to study long-run drift.
 
 ## Recommended next steps
 
-1. **Recalibrate the threshold on a schedule** — the largest measured loss in the system
-2. **Test V11, V3, V10 as a fourth rule component** — SHAP-identified, currently unused
-3. **Measure the real review cost** to replace the single assumed input
-4. **Add walk-forward validation** for confidence intervals rather than point estimates
-5. **Obtain a customer identifier** — it would unlock behavioural features and make
-   velocity checks meaningful for the first time
+1. **Measure the real review cost.** At €3 the model and the tuned rule are close in euros;
+   at €8 or more the model saves €1,700+ on the test split. That one input decides between them.
+2. **Recalibrate the threshold on a schedule, with enough data**, using a longer or
+   smoothed validation window rather than chasing each window's noise.
+3. **Obtain a customer identifier.** It unlocks behavioural features and makes velocity
+   checks meaningful.
+4. **Serve calibrated scores** in the analyst queue; the calibration is built (notebook 02)
+   but not yet wired into the stored predictions.
