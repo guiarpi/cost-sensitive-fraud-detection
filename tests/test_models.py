@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fraud.models import make_lgbm, make_lr, make_rf, oof_proba
+from fraud.models import make_calibrated_rf, make_lgbm, make_lr, make_rf, oof_proba
 
 
 @pytest.fixture
@@ -12,7 +12,7 @@ def toy():
     return X, y
 
 
-@pytest.mark.parametrize("factory", [make_rf, make_lr, make_lgbm])
+@pytest.mark.parametrize("factory", [make_rf, make_lr, make_lgbm, make_calibrated_rf])
 def test_factories_rank_better_than_chance(toy, factory):
     X, y = toy
     proba = factory().fit(X, y).predict_proba(X)[:, 1]
@@ -23,3 +23,10 @@ def test_oof_proba_covers_every_row(toy):
     X, y = toy
     p = oof_proba(make_lr(), X, y, n_splits=3)
     assert p.shape == (len(y),) and ((p >= 0) & (p <= 1)).all()
+
+
+def test_calibrated_scores_track_observed_rate(toy):
+    X, y = toy
+    p = oof_proba(make_calibrated_rf(), X, y, n_splits=3)
+    # isotonic calibration keeps the average score close to the base rate
+    assert abs(p.mean() - y.mean()) < 0.05
