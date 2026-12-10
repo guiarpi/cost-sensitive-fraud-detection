@@ -5,6 +5,7 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, cross_val_predict
@@ -46,6 +47,17 @@ def make_lgbm(seed: int = SEED):
         n_jobs=-1,
         verbose=-1,
     )
+
+
+def make_calibrated_rf(seed: int = SEED, cv: int = 3) -> CalibratedClassifierCV:
+    """The project's Random Forest with isotonic calibration fitted inside cross-validation.
+
+    ``class_weight="balanced"`` distorts the forest's scores as probabilities; isotonic
+    regression remaps them without changing their order. Use the raw scores for ranking and
+    thresholds, and these wherever a person reads a score as "probability of fraud".
+    """
+    folds = StratifiedKFold(n_splits=cv, shuffle=True, random_state=seed)
+    return CalibratedClassifierCV(make_rf(seed), method="isotonic", cv=folds)
 
 
 def oof_proba(model, X, y, n_splits: int = 5, seed: int = SEED) -> np.ndarray:

@@ -119,8 +119,9 @@ would experience them.
 That is real but negligible, so the forest stays.
 
 **The forest's scores are not probabilities.** It overstates risk at low scores and
-understates it in the middle. Isotonic calibration fixes that without changing the ranking,
-so calibrated scores are what an analyst should see.
+understates it in the middle. Isotonic calibration fixes that with almost no change to the ranking
+(PR-AUC 0.812 → 0.802). `ml_predictions` stores both: the raw score for ranking and
+thresholds, and the calibrated score as what an analyst sees.
 
 *Reproduce: `scripts/run_all.sh`. Full evaluation in `02-machine-learning.ipynb`.*
 
@@ -245,8 +246,6 @@ Ordered by expected value:
   windows; walk-forward shows single windows are noisy.
 - **Second-order costs**: churn from false declines, chargeback fees. All raise the cost
   of a false positive.
-- **Serve calibrated scores** in the alert queue (the calibration exists in notebook 02;
-  it isn't wired into `ml_predictions` yet).
 - **Orchestration (Airflow/Dagster)** to replace cron, with dependency management, retries
   and visibility.
 

@@ -150,9 +150,11 @@ from the same transactions and labels.
   [41 – 115]. It is real but negligible, so the learner is not the bottleneck.
 - **Calibration.** The forest's scores are miscalibrated in both directions: in the 0.01–0.05
   band they average ~1.3% while ~0.4% are fraud, and in the 0.2–0.5 band they average ~31%
-  while over half are fraud. Isotonic calibration fixes this without changing the ranking
-  (PR-AUC 0.812 → 0.808). Use raw scores for decisions and calibrated scores for anything an
-  analyst reads as a probability.
+  while over half are fraud. Isotonic calibration fixes this with almost no change to the ranking
+  (PR-AUC 0.812 → 0.802; Brier 0.00048 → 0.00045). Raw scores drive decisions, and
+  calibrated scores are what an analyst reads as a probability. Both are stored in
+  `ml_predictions` (`fraud_probability`, `calibrated_probability`); on the stored rows the
+  calibrated score averages 0.166% against a true fraud rate of 0.167%.
 
 ## 9. Data quality: duplicates
 
@@ -182,5 +184,3 @@ figures above are computed after de-duplication.
    smoothed validation window rather than chasing each window's noise.
 3. **Obtain a customer identifier.** It unlocks behavioural features and makes velocity
    checks meaningful.
-4. **Serve calibrated scores** in the analyst queue; the calibration is built (notebook 02)
-   but not yet wired into the stored predictions.
